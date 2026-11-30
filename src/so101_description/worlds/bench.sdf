@@ -74,7 +74,7 @@
     </model>
 
     <model name="green_block">
-      <pose>0.18 0.00 0.0155 0 0 0</pose>
+      <pose>0.2 0.00 0.0155 0 0 0</pose>
       <link name="link">
         <inertial>
           <mass>0.03</mass>
@@ -154,7 +154,7 @@
 
     <model name="green_bin">
       <static>true</static>
-      <pose>0.3 0.00 0 0 0 0</pose>
+      <pose>0.35 0.00 0 0 0 0</pose>
       <link name="link">
         <collision name="floor_c"><pose>0 0 0.0025 0 0 0</pose><geometry><box><size>0.09 0.09 0.005</size></box></geometry></collision>
         <visual name="floor_v"><pose>0 0 0.0025 0 0 0</pose><geometry><box><size>0.09 0.09 0.005</size></box></geometry><material><ambient>0.1 0.8 0.1 1</ambient><diffuse>0.1 0.8 0.1 1</diffuse></material></visual>

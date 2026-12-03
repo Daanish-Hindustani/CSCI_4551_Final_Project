@@ -289,7 +289,7 @@
     </collision>
   </link>
 
-  <!-- The camera looks along the gripper's -Z axis toward the fingertips. -->
+  <!-- Wrist camera looks along the gripper toward the fingertips. -->
   <link name="wrist_camera_link"/>
   <joint name="wrist_camera_joint" type="fixed">
     <parent link="gripper_link"/>
@@ -304,8 +304,7 @@
   </joint>
   <gazebo reference="wrist_camera_link">
     <sensor name="wrist_camera" type="camera">
-      <always_on>true</always_on>
-      <update_rate>15</update_rate>
+      <always_on>true</always_on><update_rate>15</update_rate>
       <topic>/wrist_camera/image_raw</topic>
       <gz_frame_id>wrist_camera_optical_frame</gz_frame_id>
       <camera>

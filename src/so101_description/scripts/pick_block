@@ -1,0 +1,506 @@
+#!/opt/so101-ik/bin/python
+import math
+import sys
+import tempfile
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import cv2
+import numpy as np
+import rclpy
+from ament_index_python.packages import get_package_share_directory
+from control_msgs.action import FollowJointTrajectory
+from rclpy.action import ActionClient
+from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import CameraInfo, Image, JointState
+from trajectory_msgs.msg import JointTrajectoryPoint
+from robokin.placo import PlacoConfig, PlacoKinematics
+from so101_perception.detection import (color_candidates, find_objects,
+                                        overhead_camera_pose, transform)
+
+ARM = ['shoulder_pan', 'shoulder_lift',
+       'elbow_flex', 'wrist_flex', 'wrist_roll']
+
+# Arm folded off to the side so the overhead camera sees the whole table.
+# Found by trial and error: joint values beyond +/-1.5 rad broke the simulation.
+PARK = [1.5, -0.5, 0.5, 1.0, 0.0]
+
+
+class IKError(RuntimeError):
+    pass
+
+
+class Pickup(Node):
+    def __init__(self):
+        super().__init__('pick_block')
+        defaults = [
+            ('x', 0.18), ('y', 0.0), ('bin_x', 0.25), ('bin_y', 0.0),
+            ('grasp_z', 0.024), ('grasp_yaw_offset_deg', 90.0),
+            ('block_plane_z', 0.03), ('block_size', 0.03), ('bin_plane_z', 0.02),
+            ('approach_height', 0.081), ('release_z', 0.09),
+            ('open', 0.8), ('grasp_open', 0.35), ('closed', 0.0),
+            ('color', 'green'), ('min_area', 100.0),
+            ('align_tolerance', 0.01), ('max_steps', 8),
+            ('sort', False), ('max_attempts', 10),
+        ]
+        for name, value in defaults:
+            self.declare_parameter(name, value)
+        self.joints = None
+        self.image = None
+        self.image_count = 0
+        self.camera_info = None
+        self.overhead_image = None
+        self.overhead_count = 0
+        self.overhead_info = None
+        self.create_subscription(
+            JointState, '/joint_states', self.on_joints, 10)
+        self.create_subscription(
+            Image, '/wrist_camera/image_raw', self.on_image, qos_profile_sensor_data)
+        self.create_subscription(
+            CameraInfo, '/wrist_camera/camera_info', self.on_camera_info, qos_profile_sensor_data)
+        self.create_subscription(
+            Image, '/overhead_camera/image_raw', self.on_overhead_image, qos_profile_sensor_data)
+        self.create_subscription(
+            CameraInfo, '/overhead_camera/camera_info',
+            lambda msg: setattr(self, 'overhead_info', msg), qos_profile_sensor_data)
+        self.arm = ActionClient(
+            self, FollowJointTrajectory, '/arm_controller/follow_joint_trajectory')
+        self.gripper = ActionClient(
+            self, FollowJointTrajectory, '/gripper_controller/follow_joint_trajectory')
+
+    def sort(self):
+        """Put every block in its same-colored bin, re-checking after each pick."""
+        self.setup()
+        for attempt in range(1, self.param('max_attempts') + 1):
+            self.park()
+            bins, blocks = self.look()
+            todo = [(c, xy) for c, xy in blocks if c in bins]
+            if not todo:
+                skipped = [c for c, _ in blocks if c not in bins]
+                if skipped:
+                    self.get_logger().warning(f'No bin seen for blocks: {skipped}')
+                self.get_logger().info('Sorting complete')
+                return
+            color, block_xy = min(
+                todo, key=lambda b: math.hypot(*b[1]))  # nearest to base
+            self.get_logger().info(
+                f'Attempt {attempt}: {color} block at '
+                f'x={block_xy[0]:.3f}, y={block_xy[1]:.3f} m')
+            try:
+                self.pick_and_place(color, block_xy, bins[color])
+            except RuntimeError as exc:
+                # The block is still unsorted, so the next look() finds it again.
+                self.get_logger().warning(f'Attempt {attempt} failed: {exc}')
+                self.run_action(self.gripper, ['gripper'], [[self.param('open')]], 2)
+        self.park()
+        _, blocks = self.look()
+        self.get_logger().warning(
+            f'Gave up after {self.param("max_attempts")} attempts; '
+            f'still unsorted: {[c for c, _ in blocks]}')
+
+    def look(self):
+        """Return (bins, blocks) seen by the overhead camera, in the robot base frame."""
+        # Skip a few frames so the image isn't from while the arm was still moving.
+        previous = self.overhead_count
+        self.wait_for(lambda: self.overhead_count >= previous + 3 and self.overhead_info is not None,
+                      5.0, 'No fresh overhead camera image')
+        k = np.array(self.overhead_info.k).reshape(3, 3)
+        objects = find_objects(self.overhead_image, k, self.overhead_pose)
+        bins = {c: xy for c, kind, xy in objects if kind == 'bin'}
+        blocks = [(c, xy) for c, kind, xy in objects if kind == 'block']
+        self.get_logger().info(
+            f'Overhead camera sees {len(blocks)} blocks and {len(bins)} bins')
+        return bins, blocks
+
+    def park(self):
+        """Move the arm out of the overhead camera's view."""
+        self.run_action(self.arm, ARM, [PARK], 4)
+        self.wait_until_at(PARK)
+
+    def wait_until_at(self, goal_joints):
+        """Raise unless the arm settles within 0.05 rad of goal_joints."""
+        goal_joints = np.array(goal_joints)
+
+        def joint_error():
+            return np.max(np.abs(np.array([self.joints[j] for j in ARM]) - goal_joints))
+
+        try:
+            self.wait_for(lambda: joint_error() <= 0.05, 3.0,
+                          'Arm did not settle at the planned joints')
+        except RuntimeError as exc:
+            raise RuntimeError(
+                f'{exc} (maximum joint error {joint_error():.3f} rad)') from exc
+
+    def param(self, name):
+        return self.get_parameter(name).value
+
+    def on_joints(self, msg):
+        self.joints = dict(zip(msg.name, msg.position))
+
+    @staticmethod
+    def to_bgr(msg):
+        """Decode an rgb8/bgr8 Image message (cv_bridge is unavailable in this venv)."""
+        rows = np.frombuffer(msg.data, dtype=np.uint8).reshape(msg.height, msg.step)
+        image = rows[:, :msg.width * 3].reshape(msg.height, msg.width, 3)
+        return cv2.cvtColor(image, cv2.COLOR_RGB2BGR) if msg.encoding == 'rgb8' else image
+
+    def on_image(self, msg):
+        if msg.encoding not in ('rgb8', 'bgr8'):
+            self.get_logger().error(
+                f'Unsupported wrist image encoding: {msg.encoding}')
+            return
+        self.image = self.to_bgr(msg)
+        self.image_count += 1
+
+    def on_overhead_image(self, msg):
+        self.overhead_image = self.to_bgr(msg)
+        self.overhead_count += 1
+
+    def on_camera_info(self, msg):
+        self.camera_info = msg
+
+    def wait_for(self, predicate, timeout, message):
+        deadline = time.monotonic() + timeout
+        while rclpy.ok() and not predicate() and time.monotonic() < deadline:
+            rclpy.spin_once(self, timeout_sec=0.1)
+        if not predicate():
+            raise RuntimeError(message)
+
+    def run_action(self, client, names, waypoints, seconds):
+        goal = FollowJointTrajectory.Goal()
+        goal.trajectory.joint_names = names
+        for index, positions in enumerate(waypoints, start=1):
+            point = JointTrajectoryPoint()
+            point.positions = [float(x) for x in positions]
+            elapsed_ns = seconds * 1_000_000_000 * index // len(waypoints)
+            point.time_from_start.sec, point.time_from_start.nanosec = divmod(
+                elapsed_ns, 1_000_000_000)
+            goal.trajectory.points.append(point)
+        future = client.send_goal_async(goal)
+        rclpy.spin_until_future_complete(self, future)
+        handle = future.result()
+        if handle is None or not handle.accepted:
+            raise RuntimeError('Controller rejected trajectory')
+        result = handle.get_result_async()
+        rclpy.spin_until_future_complete(self, result)
+        if result.result().result.error_code != 0:
+            raise RuntimeError(
+                f'Trajectory failed: {result.result().result.error_string}')
+
+    def move(self, solver, target, seconds=4, cartesian=False, stage="arm move"):
+        q = solver.make_configuration({j: self.joints[j] for j in ARM})
+        start = solver.fk(q)[:3, 3].copy()
+        end = target[:3, 3]
+        steps = max(1, math.ceil(np.linalg.norm(
+            end - start) / 0.01)) if cartesian else 1
+        waypoint = target.copy()
+        indices = [solver.joint_names.index(j) for j in ARM]
+        positions = []
+        for index in range(1, steps + 1):
+            waypoint[:3, 3] = start + (end - start) * (index / steps)
+            q = solver.solve_goal(q, waypoint, n_iters=700)
+            error = np.linalg.norm(solver.fk(q)[:3, 3] - waypoint[:3, 3])
+            if not np.isfinite(q).all() or not np.isfinite(error) or error > 0.01:
+                raise IKError(f'{stage}: IK failed at waypoint {index}/{steps} '
+                              f'(position error {error:.4f} m, limit 0.0100 m)')
+            positions.append([q[i] for i in indices])
+        self.run_action(self.arm, ARM, positions, seconds)
+        if stage == 'grasp descent':
+            return  # The caller checks measured tool position before closing.
+        self.wait_until_at(positions[-1])
+
+    @staticmethod
+    def frame_to_camera(robot):
+        def joint_transform(name):
+            origin = robot.find(f"./joint[@name='{name}']/origin")
+            if origin is None:
+                raise RuntimeError(f'Missing URDF origin for {name}')
+            return transform([float(v) for v in origin.attrib['xyz'].split()],
+                             [float(v) for v in origin.attrib['rpy'].split()])
+
+        return (np.linalg.inv(joint_transform('gripper_frame_joint'))
+                @ joint_transform('wrist_camera_joint')
+                @ joint_transform('wrist_camera_optical_joint'))
+
+    def observation_waypoints(self, solver, target, block_xy):
+        self.wait_for(lambda: self.camera_info is not None,
+                      5.0, 'No wrist camera calibration')
+        info = self.camera_info
+        k = np.array(info.k).reshape(3, 3)
+        seed = solver.make_configuration({j: self.joints[j] for j in ARM})
+        block = np.array([*block_xy, self.param('block_plane_z')])
+        yaw = math.atan2(block_xy[1], block_xy[0])
+        radial = np.array([math.cos(yaw), math.sin(yaw)])
+        candidates = []
+        for height in (0.0, 0.02, -0.02, 0.04):
+            for offset in (0.0, 0.025, -0.025, 0.05):
+                for tilt in (0.0, 0.3, -0.3):
+                    pose = target.copy()
+                    pose[:2, 3] += offset * radial
+                    pose[2, 3] += height
+                    pose[:3, :3] = target[:3,
+                                          :3] @ transform([0, 0, 0], [0, tilt, 0])[:3, :3]
+                    q = solver.solve_goal(seed.copy(), pose, n_iters=700)
+                    tool = solver.fk(q)
+                    error = np.linalg.norm(tool[:3, 3] - pose[:3, 3])
+                    if not np.isfinite(q).all() or not error <= 0.01:
+                        continue
+                    camera = tool @ self.tool_to_camera
+                    expected = camera[:3, :3].T @ (block - camera[:3, 3])
+                    if expected[2] <= 0:
+                        continue
+                    pixel = (k @ expected)[:2] / expected[2]
+                    margin = min(pixel[0], info.width - pixel[0],
+                                 pixel[1], info.height - pixel[1])
+                    if margin >= 40:
+                        candidates.append((margin, q.copy()))
+        if not candidates:
+            raise RuntimeError(
+                'No reachable observation pose puts the expected block in the wrist image')
+        indices = [solver.joint_names.index(j) for j in ARM]
+        candidates.sort(key=lambda candidate: candidate[0], reverse=True)
+        viewpoints = []
+        for _, q in candidates:
+            joints = np.array([q[i] for i in indices])
+            if all(np.max(np.abs(joints - other)) >= 0.15 for other in viewpoints):
+                viewpoints.append(joints)
+            if len(viewpoints) == 3:
+                break
+        return viewpoints
+
+    def align(self, solver, target, plane_z, label, expected_xy, color, viewpoints=()):
+        max_steps = self.param('max_steps')
+        failure = f'{label}: alignment did not converge'
+        confirm_only = not len(viewpoints)
+        remaining_views = iter(viewpoints[1:])
+        if not confirm_only:
+            self.run_action(self.arm, ARM, [viewpoints[0]], 4)
+        for step_index in range(max_steps + 1):
+            # Allow a few fresh frames for the arm and renderer to settle.
+            for _ in range(5):
+                previous = self.image_count
+                self.wait_for(lambda: self.image_count > previous and self.camera_info is not None,
+                              5.0, 'No fresh wrist camera image or camera calibration')
+                candidates = color_candidates(
+                    self.image, color, self.param('min_area'))
+                if candidates:
+                    break
+            q = solver.make_configuration({j: self.joints[j] for j in ARM})
+            tool = solver.fk(q)
+            camera = tool @ self.tool_to_camera
+            k = np.array(self.camera_info.k).reshape(3, 3)
+            if k[0, 0] <= 0 or k[1, 1] <= 0:
+                raise RuntimeError('Invalid wrist camera calibration')
+            pixels = [pixel for pixel, _ in candidates]
+            if not confirm_only:
+                expected = camera[:3,
+                                  :3].T @ (np.array([*expected_xy, plane_z]) - camera[:3, 3])
+                pixels = []
+                debug = self.image.copy()
+                if expected[2] > 0:
+                    center = (k @ expected)[:2] / expected[2]
+                    scale = min(k[0, 0], k[1, 1]) / expected[2]
+                    if np.all(np.abs(center) < 10000):
+                        cv2.drawMarker(debug, tuple(
+                            np.rint(center).astype(int)), (255, 255, 255))
+                    cube_pixels = self.param('block_size') * scale
+                    for pixel, contour in candidates:
+                        short, long = sorted(cv2.minAreaRect(contour)[1])
+                        matches = (np.linalg.norm(np.array(pixel[:2]) - center) <= 0.05 * scale
+                                   and short >= 0.4 * cube_pixels and long <= 2.0 * cube_pixels)
+                        cv2.drawContours(
+                            debug, [contour], -1, (0, 255, 0) if matches else (0, 0, 255), 2)
+                        if matches:
+                            pixels.append(pixel)
+                cv2.imwrite(str(Path(tempfile.gettempdir()) /
+                            'so101-wrist-block.png'), debug)
+            if not pixels:
+                failure = f'{label}: no matching target in wrist camera'
+                alternate = next(remaining_views, None)
+                if alternate is not None and step_index < max_steps:
+                    self.run_action(self.arm, ARM, [alternate], 4)
+                continue
+            rays = camera[:3, :3] @ np.linalg.solve(k, np.array(pixels).T)
+            rays = rays[:, np.abs(rays[2]) >= 1e-6]
+            distances = (plane_z - camera[2, 3]) / rays[2]
+            visible = distances > 0
+            points = camera[:2, 3] + (rays[:2, visible] * distances[visible]).T
+            if not len(points):
+                raise RuntimeError(
+                    f'{label}: no color detections project onto the target plane')
+            offsets = np.linalg.norm(points - expected_xy, axis=1)
+            closest = int(np.argmin(offsets))
+            # Allow the bin corner radius plus margin for projection error.
+            detection_limit = 0.065 if confirm_only else 0.05
+            if offsets[closest] > detection_limit:
+                failure = (f'{label}: nearest wrist detection is {offsets[closest]:.3f} m '
+                           f'from expected coordinates (limit {detection_limit:.3f} m)')
+                continue
+            if confirm_only:
+                # A partial bin contour can be visible near a wall. Release over
+                # the supplied opening center after the wrist confirms the bin.
+                error = np.linalg.norm(tool[:3, 3] - target[:3, 3])
+                if error <= self.param('align_tolerance'):
+                    self.get_logger().info(
+                        f'{label}: color confirmed, opening center error {error:.3f} m')
+                    return
+                failure = f'{label}: measured release pose error {error:.3f} m'
+                continue
+            detected = points[closest]
+            target[:2, 3] = detected
+            self.get_logger().info(f'{label}: wrist camera localized target at '
+                                   f'x={detected[0]:.3f}, y={detected[1]:.3f} m')
+            return detected
+        raise RuntimeError(failure)
+
+    def setup(self):
+        """Wait for the controllers and joint states, then build the IK solver."""
+        for client in (self.arm, self.gripper):
+            if not client.wait_for_server(timeout_sec=30):
+                raise RuntimeError(
+                    'Trajectory controller unavailable; start the simulation first')
+        self.wait_for(lambda: self.joints is not None and all(
+            j in self.joints for j in ARM), 30, 'Joint states unavailable')
+
+        if self.param('align_tolerance') <= 0 or self.param('max_steps') <= 0:
+            raise ValueError(
+                'Alignment tolerance, correction, and max_steps must be positive')
+        share = Path(get_package_share_directory('so101_description'))
+        robot = ET.parse(share / 'urdf/so101.urdf')
+        self.tool_to_camera = self.frame_to_camera(robot)
+        robot.find(".//joint[@name='gripper']").set('type', 'fixed')
+        for mesh in robot.iter('mesh'):
+            mesh.set('filename', str(
+                share / mesh.get('filename').removeprefix('package://so101_description/')))
+
+        self.tmp = tempfile.TemporaryDirectory()
+        path = Path(self.tmp.name) / 'robot.urdf'
+        robot.write(path)
+        self.solver = PlacoKinematics(
+            path, 'gripper_frame_link', PlacoConfig(rot_weight=0.02))
+        self.overhead_pose = overhead_camera_pose(share / 'worlds/bench.sdf')
+
+    def pick_and_place(self, color, block_xy, bin_xy):
+        """Pick the `color` block near block_xy and release it over bin_xy."""
+        solver = self.solver
+        target = np.eye(4)
+
+        def set_target(x, y, z):
+            yaw = math.atan2(y, x) + math.pi
+            c, s = math.cos(yaw), math.sin(yaw)
+            target[:3, :3] = [[c, s, 0], [s, -c, 0], [0, 0, -1]]
+            target[:3, 3] = [x, y, z]
+
+        # Check the release pose before picking anything up.
+        set_target(*bin_xy, self.param('release_z'))
+        q = solver.make_configuration({j: self.joints[j] for j in ARM})
+        q = solver.solve_goal(q, target, n_iters=700)
+        error = np.linalg.norm(solver.fk(q)[:3, 3] - target[:3, 3])
+        if not np.isfinite(q).all() or not np.isfinite(error) or error > 0.01:
+            raise RuntimeError(
+                f'Bin release pose is unreachable (position error {error:.3f} m)')
+        z = self.param('grasp_z')
+
+        set_target(*block_xy, z + self.param('approach_height'))
+        self.run_action(self.gripper, ['gripper'], [
+                        [self.param('open')]], 2)
+        viewpoints = self.observation_waypoints(solver, target, block_xy)
+        detected_block = self.align(solver, target, self.param('block_plane_z'),
+                                    'block', block_xy, color, viewpoints)
+        # Turn the open jaws above the block, then keep that heading on descent.
+        yaw_offset = math.radians(self.param('grasp_yaw_offset_deg'))
+        target[:3, :3] = target[:3,
+                                :3] @ transform([0, 0, 0], [0, 0, yaw_offset])[:3, :3]
+        # The CAD tool origin is near the fixed jaw. For a 30 mm cube,
+        # place its center 16 mm toward the moving jaw from that origin.
+        target[:2, 3] = detected_block + 0.016 * target[:2, 0]
+        turn_z = target[2, 3]
+        turn_failure = None
+        for offset in (0.0, -0.01, 0.01, -0.02):
+            target[2, 3] = turn_z + offset
+            if target[2, 3] < z + 0.04:
+                continue
+            try:
+                self.move(solver, target, stage='wrist turn')
+                break
+            except IKError as exc:
+                turn_failure = exc
+        else:
+            raise IKError(
+                'No reachable wrist-turn pose above the block') from turn_failure
+        self.run_action(self.gripper, ['gripper'], [
+                        [self.param('grasp_open')]], 2)
+        lift_z = target[2, 3]
+        target[2, 3] = z
+        self.move(solver, target, cartesian=True, stage='grasp descent')
+        # The jaws can obscure the block at grasp height. Check the measured
+        # tool pose against the last visual lock before closing.
+        grasp_xyz = target[:3, 3].copy()
+
+        def grasp_pose_error():
+            q = solver.make_configuration({j: self.joints[j] for j in ARM})
+            return np.linalg.norm(solver.fk(q)[:3, 3] - grasp_xyz)
+
+        try:
+            self.wait_for(lambda: grasp_pose_error() <= self.param('align_tolerance'),
+                          3.0, 'Gripper did not reach the wrist-camera target')
+        except RuntimeError as exc:
+            raise RuntimeError(
+                f'{exc} (measured error {grasp_pose_error():.3f} m)') from exc
+        q = solver.make_configuration({j: self.joints[j] for j in ARM})
+        actual = solver.fk(q)
+        actual_heading = actual[:3, 0]
+        self.get_logger().info(
+            f'Grasp tool xyz (m): measured {np.round(actual[:3, 3], 4).tolist()}, '
+            f'planned {np.round(grasp_xyz, 4).tolist()}, '
+            f'block estimate {np.round(detected_block, 4).tolist()}')
+        heading_error = math.degrees(
+            math.acos(np.clip(actual_heading @ target[:3, 0], -1, 1)))
+        if heading_error > 20:
+            raise RuntimeError(
+                f'Gripper did not reach the grasp heading ({heading_error:.1f} deg error)')
+        self.run_action(self.gripper, ['gripper'], [
+                        [self.param('closed')]], 2)
+        target[2, 3] = lift_z
+        self.move(solver, target, cartesian=True, stage='post-grasp lift')
+        retreat_pose = target.copy()
+        set_target(*bin_xy, self.param('release_z'))
+        self.move(solver, target, stage='bin transfer')
+        self.align(solver, target, self.param(
+            'bin_plane_z'), 'bin', bin_xy, color)
+        self.run_action(self.gripper, ['gripper'], [
+                        [self.param('open')]], 2)
+        self.move(solver, retreat_pose, stage='retreat')
+        self.get_logger().info('Release completed; inspect Gazebo to confirm the result.')
+
+    def run(self):
+        """Single pick of the block given by the x, y, bin_x, bin_y, and color parameters."""
+        self.setup()
+        self.park()
+        self.pick_and_place(self.param('color'),
+                            (self.param('x'), self.param('y')),
+                            (self.param('bin_x'), self.param('bin_y')))
+        self.park()
+
+
+def main():
+    rclpy.init()
+    node = Pickup()
+    try:
+        node.sort() if node.param('sort') else node.run()
+    except KeyboardInterrupt:
+        pass
+    except (RuntimeError, ValueError) as exc:
+        node.get_logger().error(str(exc))
+        return 1
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

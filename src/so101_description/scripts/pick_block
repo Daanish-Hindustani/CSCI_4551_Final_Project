@@ -17,6 +17,7 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import CameraInfo, Image, JointState
 from trajectory_msgs.msg import JointTrajectoryPoint
 from robokin.placo import PlacoConfig, PlacoKinematics
+from so101_perception.detection import color_candidates
 
 ARM = ['shoulder_pan', 'shoulder_lift', 'elbow_flex', 'wrist_flex', 'wrist_roll']
 
@@ -32,28 +33,6 @@ def transform(xyz, rpy):
                        [-sp, cp * sr, cp * cr]]
     result[:3, 3] = xyz
     return result
-
-
-def color_candidates(image, color, min_area):
-    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
-    ranges = {'red': [((0, 100, 50), (10, 255, 255)), ((170, 100, 50), (179, 255, 255))],
-              'green': [((35, 80, 40), (85, 255, 255))],
-              'blue': [((95, 100, 40), (135, 255, 255))]}
-    if color not in ranges:
-        raise ValueError('color must be red, green, or blue')
-    mask = np.zeros(hsv.shape[:2], dtype=np.uint8)
-    for lower, upper in ranges[color]:
-        mask |= cv2.inRange(hsv, np.array(lower), np.array(upper))
-    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    centers = []
-    for contour in contours:
-        if cv2.contourArea(contour) < min_area:
-            continue
-        moments = cv2.moments(contour)
-        if moments['m00']:
-            centers.append(([moments["m10"] / moments["m00"], moments["m01"] / moments["m00"], 1.0], contour))
-    return centers
 
 
 class IKError(RuntimeError):

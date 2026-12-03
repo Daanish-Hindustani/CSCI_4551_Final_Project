@@ -7,6 +7,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     openbox \
     python3-colcon-common-extensions \
     python3-pip \
+    python3-numpy \
     python3-opencv \
     ros-jazzy-cv-bridge \
     python3-venv \
@@ -21,7 +22,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 RUN python3 -m venv --system-site-packages /opt/so101-ik && \
     /opt/so101-ik/bin/pip install --no-cache-dir opencv-python-headless 'placo==0.12.0' \
-    'robokin[placo] @ git+https://github.com/legalaspro/robokin.git@8ae1ee6eb40095027c373b27e60f1d22f9667a99'
+    'robokin[placo] @ https://github.com/legalaspro/robokin/archive/8ae1ee6eb40095027c373b27e60f1d22f9667a99.tar.gz'
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ros-jazzy-gz-ros2-control \
@@ -30,13 +31,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ros-jazzy-ros-gz-bridge \
     ros-jazzy-ros-gz-sim \
     ros-jazzy-ros2controlcli \
-    && rm -rf /var/lib/apt/lists/*
-
-# Perception (so101_perception). Keep in sync with its package.xml.
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3-numpy \
-    python3-opencv \
-    ros-jazzy-cv-bridge \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /workspace

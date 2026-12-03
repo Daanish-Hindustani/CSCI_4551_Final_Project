@@ -6,43 +6,26 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Image
 
-
-COLORS_RANGES = {
-    'red': ((0, 100, 100), (10, 255, 255)),
-    'green': ((50, 100, 100), (70, 255, 255)),
-    'blue': ((100, 100, 100), (130, 255, 255)),
-}
+from so101_perception.detection import COLOR_RANGES, color_candidates
 
 
-def identify_shape(frame: np.ndarray) -> str:
-    approx = cv2.approxPolyDP(frame, 0.04 * cv2.arcLength(frame, True), True)
-    if len(cv2.boundingRect(approx)) == 4:
-        return 'rectangle'
-
-    return 'unknown'
+def is_rectangle(contour: np.ndarray) -> bool:
+    approx = cv2.approxPolyDP(
+        contour, 0.04 * cv2.arcLength(contour, True), True)
+    return len(approx) == 4
 
 
 def process(frame: np.ndarray) -> np.ndarray:
-    frame = cv2.GaussianBlur(frame, (5, 5), 0)
-
-    for color, (lower, upper) in COLORS_RANGES.items():
-        mask = cv2.inRange(cv2.cvtColor(
-            frame, cv2.COLOR_BGR2HSV), lower, upper)
-        contours, _ = cv2.findContours(
-            mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-
-        for contour in contours:
-            if cv2.contourArea(contour) < 100:
-                continue
-
-            shape = identify_shape(contour)
-            if shape == 'rectangle':
+    annotated = frame.copy()
+    for color in COLOR_RANGES:
+        for _, contour in color_candidates(frame, color):
+            if is_rectangle(contour):
                 x, y, w, h = cv2.boundingRect(contour)
-                cv2.rectangle(frame, (x, y), (x + w, y + h), (0, 255, 0), 2)
-                cv2.putText(frame, f'{color} {shape}', (x, y - 10),
+                cv2.rectangle(annotated, (x, y),
+                              (x + w, y + h), (0, 255, 0), 2)
+                cv2.putText(annotated, f'{color} rectangle', (x, y - 10),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
 
-    annotated = frame.copy()
     cv2.putText(annotated, 'vision_node', (10, 25),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
     return annotated

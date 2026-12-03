@@ -49,7 +49,7 @@ To check that frames are arriving inside the container, run:
 ros2 topic hz /overhead_camera/image_raw
 ```
 
-## Experimental inverse-kinematics pickup
+## Experimental wrist-camera pickup and release
 
 Rebuild the Docker image after pulling these changes and start the simulation as
 above. In another terminal run:
@@ -60,18 +60,42 @@ source /workspace/install/setup.bash
 ros2 run so101_description pick_block
 ```
 
-The node uses robokin with Placo to solve approach, grasp and lift waypoints for
-the green block's initial position. It then sends trajectories to the existing
-controllers. To try another position (meters in the robot base frame):
+The node moves to approximate block and bin coordinates with IK, then uses the
+wrist camera and OpenCV color contours to correct the gripper position before
+picking and releasing. Coordinates are meters in the robot base frame. The
+current defaults correspond to the green block and green bin in the world file.
+The node plans reachable viewpoints that should put the expected block in the
+wrist image. It checks the observed contour before descending and saves the
+annotated wrist frame to `/tmp/so101-wrist-block.png` inside the container. It plans
+Cartesian waypoints along the descent and checks the measured gripper pose
+against the visual target before closing. It
+requires wrist-camera confirmation of the bin and measured tool alignment with
+the supplied opening center before opening.
+For example, to target the red block and bin:
 
 ```bash
-ros2 run so101_description pick_block --ros-args -p x:=0.18 -p y:=-0.06
+ros2 run so101_description pick_block --ros-args -p color:=red \
+  -p x:=0.18 -p y:=-0.055 -p bin_x:=0.19 -p bin_y:=-0.135
 ```
 
-`grasp_z`, `approach_height`, `open`, and `closed` are also ROS parameters.
-The script assumes the block has not moved and does not detect collisions or verify
-that the gripper holds it. In a headless Gazebo test, the motion completed but the
-green block stayed on the floor; the grasp and simulated contact need tuning. Watch the
-simulation and stop it if the arm approaches an obstacle. The Docker image
-installs the IK dependencies in `/opt/so101-ik`; a native installation needs the
-same Python environment and ROS packages.
+The fixed `x`, `y`, `bin_x`, and `bin_y` parameters are the inputs an overhead
+camera can supply in a future integration. `grasp_z`, `grasp_yaw_offset_deg` (default 90°), `approach_height`,
+`release_z`, `open`, and `closed` control the motion. `block_plane_z` and
+`bin_plane_z` are the assumed heights of the colored surfaces used to project
+camera pixels onto the table. `align_tolerance`, `max_steps`,
+and `min_area` tune alignment. Check the camera feed with:
+
+```bash
+ros2 topic hz /wrist_camera/image_raw
+```
+
+This is experimental: it uses the matching color contour whose projected center
+is closest to the supplied coordinates, within 5 cm. It assumes a flat
+surface at a known height, and does not detect collisions or verify a grasp or
+release. A held block can obscure or be mistaken for the matching bin. The
+URDF camera mounting transform and projection code must be updated together if
+the camera moves. The previous pickup test completed its motion but did not
+lift the block; simulated gripper contact still needs tuning. The blocks and bins are grouped closer to the base to give the arm more reach margin. The node checks the release pose
+before picking up the block. Watch Gazebo and stop the robot
+if needed. The Docker image installs the IK dependencies in `/opt/so101-ik`; a
+native installation needs the same Python environment and ROS packages.

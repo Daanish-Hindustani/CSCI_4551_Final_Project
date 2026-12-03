@@ -17,7 +17,8 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import CameraInfo, Image, JointState
 from trajectory_msgs.msg import JointTrajectoryPoint
 from robokin.placo import PlacoConfig, PlacoKinematics
-from so101_perception.detection import color_candidates, transform
+from so101_perception.detection import (color_candidates, find_objects,
+                                        overhead_camera_pose, transform)
 
 ARM = ['shoulder_pan', 'shoulder_lift',
        'elbow_flex', 'wrist_flex', 'wrist_roll']
@@ -42,6 +43,7 @@ class Pickup(Node):
             ('open', 0.8), ('grasp_open', 0.35), ('closed', 0.0),
             ('color', 'green'), ('min_area', 100.0),
             ('align_tolerance', 0.01), ('max_steps', 8),
+            ('sort', False), ('max_attempts', 10),
         ]
         for name, value in defaults:
             self.declare_parameter(name, value)
@@ -49,16 +51,68 @@ class Pickup(Node):
         self.image = None
         self.image_count = 0
         self.camera_info = None
+        self.overhead_image = None
+        self.overhead_count = 0
+        self.overhead_info = None
         self.create_subscription(
             JointState, '/joint_states', self.on_joints, 10)
         self.create_subscription(
             Image, '/wrist_camera/image_raw', self.on_image, qos_profile_sensor_data)
         self.create_subscription(
             CameraInfo, '/wrist_camera/camera_info', self.on_camera_info, qos_profile_sensor_data)
+        self.create_subscription(
+            Image, '/overhead_camera/image_raw', self.on_overhead_image, qos_profile_sensor_data)
+        self.create_subscription(
+            CameraInfo, '/overhead_camera/camera_info',
+            lambda msg: setattr(self, 'overhead_info', msg), qos_profile_sensor_data)
         self.arm = ActionClient(
             self, FollowJointTrajectory, '/arm_controller/follow_joint_trajectory')
         self.gripper = ActionClient(
             self, FollowJointTrajectory, '/gripper_controller/follow_joint_trajectory')
+
+    def sort(self):
+        """Put every block in its same-colored bin, re-checking after each pick."""
+        self.setup()
+        for attempt in range(1, self.param('max_attempts') + 1):
+            self.park()
+            bins, blocks = self.look()
+            todo = [(c, xy) for c, xy in blocks if c in bins]
+            if not todo:
+                skipped = [c for c, _ in blocks if c not in bins]
+                if skipped:
+                    self.get_logger().warning(f'No bin seen for blocks: {skipped}')
+                self.get_logger().info('Sorting complete')
+                return
+            color, block_xy = min(
+                todo, key=lambda b: math.hypot(*b[1]))  # nearest to base
+            self.get_logger().info(
+                f'Attempt {attempt}: {color} block at '
+                f'x={block_xy[0]:.3f}, y={block_xy[1]:.3f} m')
+            try:
+                self.pick_and_place(color, block_xy, bins[color])
+            except RuntimeError as exc:
+                # The block is still unsorted, so the next look() finds it again.
+                self.get_logger().warning(f'Attempt {attempt} failed: {exc}')
+                self.run_action(self.gripper, ['gripper'], [[self.param('open')]], 2)
+        self.park()
+        _, blocks = self.look()
+        self.get_logger().warning(
+            f'Gave up after {self.param("max_attempts")} attempts; '
+            f'still unsorted: {[c for c, _ in blocks]}')
+
+    def look(self):
+        """Return (bins, blocks) seen by the overhead camera, in the robot base frame."""
+        # Skip a few frames so the image isn't from while the arm was still moving.
+        previous = self.overhead_count
+        self.wait_for(lambda: self.overhead_count >= previous + 3 and self.overhead_info is not None,
+                      5.0, 'No fresh overhead camera image')
+        k = np.array(self.overhead_info.k).reshape(3, 3)
+        objects = find_objects(self.overhead_image, k, self.overhead_pose)
+        bins = {c: xy for c, kind, xy in objects if kind == 'bin'}
+        blocks = [(c, xy) for c, kind, xy in objects if kind == 'block']
+        self.get_logger().info(
+            f'Overhead camera sees {len(blocks)} blocks and {len(bins)} bins')
+        return bins, blocks
 
     def park(self):
         """Move the arm out of the overhead camera's view."""
@@ -85,17 +139,24 @@ class Pickup(Node):
     def on_joints(self, msg):
         self.joints = dict(zip(msg.name, msg.position))
 
+    @staticmethod
+    def to_bgr(msg):
+        """Decode an rgb8/bgr8 Image message (cv_bridge is unavailable in this venv)."""
+        rows = np.frombuffer(msg.data, dtype=np.uint8).reshape(msg.height, msg.step)
+        image = rows[:, :msg.width * 3].reshape(msg.height, msg.width, 3)
+        return cv2.cvtColor(image, cv2.COLOR_RGB2BGR) if msg.encoding == 'rgb8' else image
+
     def on_image(self, msg):
         if msg.encoding not in ('rgb8', 'bgr8'):
             self.get_logger().error(
                 f'Unsupported wrist image encoding: {msg.encoding}')
             return
-        rows = np.frombuffer(msg.data, dtype=np.uint8).reshape(
-            msg.height, msg.step)
-        image = rows[:, :msg.width * 3].reshape(msg.height, msg.width, 3)
-        self.image = cv2.cvtColor(
-            image, cv2.COLOR_RGB2BGR) if msg.encoding == 'rgb8' else image
+        self.image = self.to_bgr(msg)
         self.image_count += 1
+
+    def on_overhead_image(self, msg):
+        self.overhead_image = self.to_bgr(msg)
+        self.overhead_count += 1
 
     def on_camera_info(self, msg):
         self.camera_info = msg
@@ -319,6 +380,7 @@ class Pickup(Node):
         robot.write(path)
         self.solver = PlacoKinematics(
             path, 'gripper_frame_link', PlacoConfig(rot_weight=0.02))
+        self.overhead_pose = overhead_camera_pose(share / 'worlds/bench.sdf')
 
     def pick_and_place(self, color, block_xy, bin_xy):
         """Pick the `color` block near block_xy and release it over bin_xy."""
@@ -427,7 +489,7 @@ def main():
     rclpy.init()
     node = Pickup()
     try:
-        node.run()
+        node.sort() if node.param('sort') else node.run()
     except KeyboardInterrupt:
         pass
     except (RuntimeError, ValueError) as exc:

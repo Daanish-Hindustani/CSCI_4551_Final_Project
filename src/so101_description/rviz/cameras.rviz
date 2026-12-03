@@ -1,0 +1,52 @@
+Panels: []
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/Image
+      Enabled: true
+      Name: Overhead camera
+      Normalize Range: true
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Best Effort
+        Value: /overhead_camera/image_raw
+      Value: true
+    - Class: rviz_default_plugins/Image
+      Enabled: true
+      Name: Wrist camera
+      Normalize Range: true
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Best Effort
+        Value: /wrist_camera/image_raw
+      Value: true
+    - Class: rviz_default_plugins/Image
+      Enabled: true
+      Name: Vision node debug
+      Normalize Range: true
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Best Effort
+        Value: /vision_node/debug_image
+      Value: true
+  Enabled: true
+  Global Options:
+    Fixed Frame: base_link
+    Frame Rate: 15
+  Name: root
+  Tools: []
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+    Saved: ~
+Window Geometry:
+  Height: 860
+  Width: 1400
+  X: 20
+  Y: 20

@@ -1,4 +1,5 @@
-"""Color blob detection shared by vision_node and pick_block."""
+"""Color blob detection and overhead camera geometry."""
+
 import math
 import xml.etree.ElementTree as ET
 
@@ -36,20 +37,51 @@ def overhead_camera_pose(sdf_path):
     return link @ optical
 
 
-def find_objects(image, k, camera_pose, plane_z=0.025, size_split=0.05):
-    """Return [(color, 'block'|'bin', (x, y)), ...] in the robot base frame."""
+def object_geometry(sdf_path):
+    """
+    Read bench object dimensions.
+    """
+    world = ET.parse(sdf_path)
+    geometry = {}
+    for color in COLOR_RANGES:
+        for kind in ('block', 'bin'):
+            model = world.find(f".//model[@name='{color}_{kind}']")
+            if model is None:
+                continue
+            origin_z = float(model.findtext('pose', '0 0 0').split()[2])
+            boxes = []
+            for visual in model.findall('./link/visual'):
+                size = visual.findtext('geometry/box/size')
+                if size is None:
+                    continue
+                x, y, height = map(float, size.split())
+                z = float(visual.findtext('pose', '0 0 0').split()[2])
+                boxes.append((max(x, y), origin_z + z + height / 2))
+            if boxes:
+                geometry[color, kind] = (max(size for size, _ in boxes),
+                                         max(top for _, top in boxes))
+    return geometry
+
+
+def find_objects(image, k, camera_pose, geometry):
+    """
+    Return color, kind, base frame surface XYZ, and nominal width.
+    """
     camera = camera_pose[:3, 3]
-    depth = camera[2] - plane_z  # The camera looks straight down.
     objects = []
     for color in COLOR_RANGES:
+        models = [(kind, *geometry[color, kind]) for kind in ('block', 'bin')
+                  if (color, kind) in geometry]
+        if not models:
+            continue
         for pixel, contour in color_candidates(image, color):
+            width_px = max(cv2.minAreaRect(contour)[1])
+            kind, width, top = min(
+                models, key=lambda model: abs(
+                    width_px - model[1] * k[0, 0] / (camera[2] - model[2])))
             ray = camera_pose[:3, :3] @ np.linalg.solve(k, pixel)
-            # Walk along the ray from the camera until it reaches plane_z.
-            point = camera + ray * ((plane_z - camera[2]) / ray[2])
-            # Longest side of the blob, converted from pixels to meters.
-            size = max(cv2.minAreaRect(contour)[1]) * depth / k[0, 0]
-            kind = 'block' if size < size_split else 'bin'
-            objects.append((color, kind, (point[0], point[1])))
+            point = camera + ray * ((top - camera[2]) / ray[2])
+            objects.append((color, kind, point.tolist(), width))
     return objects
 
 

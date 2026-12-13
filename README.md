@@ -58,3 +58,22 @@ and 15 Hz. Its optical frame is `wrist_camera_optical_frame`. Check its feed wit
 ```bash
 ros2 topic hz /wrist_camera/image_raw
 ```
+
+The simulation starts `vision_node` automatically. It publishes overhead block
+and bin detections on `/vision_node/overhead_objects` and wrist blob measurements
+on `/vision_node/wrist_blobs`. The overhead detections include color, object type,
+base-frame surface XYZ, and nominal width. Vision finds X/Y in the image and uses
+the bench model for object height and width. You can view the annotated feeds on
+`/vision_node/debug_image` and `/vision_node/wrist_debug_image`.
+
+With the simulation running, sort the blocks by color from a sourced ROS shell
+inside the container:
+
+```bash
+export PATH="/opt/so101-ik/bin:$PATH"
+ros2 run so101_description pick_block.py
+```
+
+Add `--ros-args -p color:=red` to sort only red blocks. Pickup uses the
+overhead detections for the block and matching bin, then refines the grasp
+with the wrist camera.

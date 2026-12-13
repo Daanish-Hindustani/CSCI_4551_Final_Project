@@ -7,8 +7,9 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, ExecuteProcess, Shutdown
+from launch.actions import DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription, Shutdown
 from launch.conditions import IfCondition
+from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
@@ -56,6 +57,8 @@ def generate_launch_description():
     package_share = Path(get_package_share_directory("so101_description"))
     # Builds the URDF with simulation settings
     description = ParameterValue(simulation_description(package_share), value_type=str)
+    # Vision package
+    perception_launch = Path(get_package_share_directory("so101_perception")) / "launch" / "perception.launch.py"
 
     return LaunchDescription([
         # This uses the gui to launch Gazebo in a window for us to use
@@ -81,6 +84,11 @@ def generate_launch_description():
                 "/wrist_camera/image_raw@sensor_msgs/msg/Image[gz.msgs.Image",
                 "/wrist_camera/camera_info@sensor_msgs/msg/CameraInfo[gz.msgs.CameraInfo",
             ],
+        ),
+        # launches world
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(str(perception_launch)),
+            launch_arguments={"overhead_world": str(package_share / "worlds/bench.sdf")}.items(),
         ),
         # Node2: This publishes the positions and orientations of the robot links
         Node(

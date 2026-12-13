@@ -1,12 +1,18 @@
+import json
+
 import cv2
 import numpy as np
 import rclpy
 from cv_bridge import CvBridge, CvBridgeError
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import Image
+from sensor_msgs.msg import CameraInfo, Image
+from std_msgs.msg import String
 
-from so101_perception.detection import COLOR_RANGES, color_candidates
+from so101_perception.detection import (
+    COLOR_RANGES, color_candidates, find_objects, object_geometry, overhead_camera_pose,
+)
+from so101_perception.wrist_camera import measure_blobs
 
 
 def is_rectangle(contour: np.ndarray) -> bool:
@@ -39,27 +45,56 @@ class VisionNode(Node):
             'publish_debug_image', True).value
 
         self.bridge = CvBridge()
-        # Topic names are generic; remap them in the launch file.
-        self.image_sub = self.create_subscription(
-            Image, 'image', self.on_image, qos_profile_sensor_data)
-        self.debug_pub = self.create_publisher(Image, '~/debug_image', 1)
+        world = self.declare_parameter('overhead_world', '').value
+        self.overhead_pose = overhead_camera_pose(world) if world else None
+        self.geometry = object_geometry(world) if world else {}
+        self.overhead_k = None
 
+        self.create_subscription(Image, 'image', self.on_image, qos_profile_sensor_data)
+        self.create_subscription(
+            CameraInfo, 'camera_info', self.on_overhead_info, qos_profile_sensor_data)
+        self.create_subscription(
+            Image, 'wrist_image', self.on_wrist_image, qos_profile_sensor_data)
+
+        self.overhead_pub = self.create_publisher(String, '~/overhead_objects', 1)
+        self.wrist_pub = self.create_publisher(String, '~/wrist_blobs', 1)
+        self.debug_pub = self.create_publisher(Image, '~/debug_image', 1)
+        self.wrist_debug_pub = self.create_publisher(Image, '~/wrist_debug_image', 1)
         self.get_logger().info('vision_node started')
 
-    def on_image(self, msg: Image):
+    def on_overhead_info(self, msg):
+        k = np.array(msg.k).reshape(3, 3)
+        self.overhead_k = k if k[0, 0] > 0 and k[1, 1] > 0 else None
+
+    def decode(self, msg):
         try:
-            # Convert from rgb8 to bgr8 so OpenCV colors are correct.
-            frame = self.bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
+            return self.bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
         except CvBridgeError as error:
             self.get_logger().error(f'cv_bridge conversion failed: {error}')
+            return None
+
+    def publish_debug(self, publisher, frame, header):
+        out = self.bridge.cv2_to_imgmsg(process(frame), encoding='bgr8')
+        out.header = header
+        publisher.publish(out)
+
+    def on_image(self, msg):
+        frame = self.decode(msg)
+        if frame is None:
             return
-
-        annotated = process(frame)
-
+        if self.overhead_pose is not None and self.overhead_k is not None:
+            objects = find_objects(frame, self.overhead_k, self.overhead_pose, self.geometry)
+            self.overhead_pub.publish(String(data=json.dumps(objects)))
         if self.publish_debug_image and self.debug_pub.get_subscription_count() > 0:
-            out = self.bridge.cv2_to_imgmsg(annotated, encoding='bgr8')
-            out.header = msg.header
-            self.debug_pub.publish(out)
+            self.publish_debug(self.debug_pub, frame, msg.header)
+
+    def on_wrist_image(self, msg):
+        frame = self.decode(msg)
+        if frame is None:
+            return
+        self.wrist_pub.publish(String(data=json.dumps(measure_blobs(frame))))
+        if self.publish_debug_image and self.wrist_debug_pub.get_subscription_count() > 0:
+            self.publish_debug(self.wrist_debug_pub, frame, msg.header)
 
 
 def main(args=None):

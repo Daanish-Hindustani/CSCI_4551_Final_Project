@@ -1,10 +1,27 @@
 # CSCI 4551 Final Project
 
-## Set up on a lab computer
+## Run on a lab computer
 
-These commands assume an Ubuntu 24.04 lab computer with ROS 2 Jazzy, rosdep,
-and colcon installed. Run them from the project root in Bash. If rosdep asks
-to install missing system packages, it requires lab administrator access.
+From the project root on an Ubuntu 24.04 lab computer with ROS 2 Jazzy, rosdep,
+and colcon installed, run:
+
+```bash
+./run.sh
+```
+
+The script installs missing dependencies, builds the workspace, opens Gazebo,
+and sorts the blocks. Installing missing system packages may require lab
+administrator access. Gazebo stays open after sorting. Press Ctrl+C to stop it.
+
+To sort only red blocks:
+
+```bash
+./run.sh --ros-args -p color:=red
+```
+
+## Run individual steps
+
+Run these commands from the project root in Bash.
 
 ```bash
 source /opt/ros/jazzy/setup.bash

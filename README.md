@@ -2,8 +2,8 @@
 
 ## Run on a lab computer
 
-From the project root on an Ubuntu 24.04 lab computer with ROS 2 Jazzy, rosdep,
-and colcon installed, run:
+From the project root on an Ubuntu 24.04 lab computer with ROS 2 Jazzy and
+colcon installed, run:
 
 ```bash
 ./run.sh
@@ -11,7 +11,9 @@ and colcon installed, run:
 
 The script installs missing dependencies, builds the workspace, opens Gazebo,
 and sorts the blocks. Installing missing system packages may require lab
-administrator access. Gazebo stays open after sorting. Press Ctrl+C to stop it.
+administrator access. If rosdep cannot install dependencies, the script warns
+and attempts the build with the packages already installed. Gazebo stays open
+after sorting. Press Ctrl+C to stop it.
 
 To sort only red blocks:
 

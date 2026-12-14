@@ -11,8 +11,12 @@ fi
 
 source "$ros_setup"
 if ! rosdep check --from-paths src --ignore-src >/dev/null 2>&1; then
-    rosdep update
-    rosdep install --from-paths src --ignore-src -y
+    if ! rosdep update; then
+        printf 'Warning: rosdep update failed. Trying installation with the existing cache.\n' >&2
+    fi
+    if ! rosdep install --from-paths src --ignore-src -y; then
+        printf 'Warning: rosdep install failed. Continuing with installed dependencies.\n' >&2
+    fi
 fi
 
 colcon build --symlink-install

@@ -2,23 +2,25 @@
 
 ## Run on the lab computer
 
-On the Ubuntu lab computer, make sure ROS 2 Jazzy, colcon, and an initialized
-and up-to-date rosdep are available. From the project root, run:
+The lab computer needs ROS 2 Jazzy, colcon, Gazebo, the ROS packages listed in
+`src/*/package.xml`, and Python venv support with pip already available.
+From the project root, run:
 
 ```bash
 ./setup.sh
 ```
 
-The script installs missing project dependencies, prepares the block sorter's
-Python environment, builds the workspace, and starts Gazebo with the camera and
-perception nodes. Dependency installation may prompt for your sudo password.
+The script installs the sorter's Python packages into the project's `.venv`,
+builds the workspace, and starts Gazebo and perception. It starts
+`pick_block.py` automatically after the simulated controllers are active.
 Press Ctrl+C to stop the simulation.
 
 To open the RViz joint slider viewer, run
 `ros2 launch so101_description display.launch.py` from a sourced workspace.
 
 In a second Bash terminal, source the workspace and check that the controllers
-are active. You can also send test trajectories in radians:
+are active. For manual test trajectories in radians, launch the simulation by itself
+as described below.
 
 ```bash
 source /opt/ros/jazzy/setup.bash
@@ -54,16 +56,7 @@ base-frame surface XYZ, and nominal width. Vision finds X/Y in the image and use
 the bench model for object height and width. You can view the annotated feeds on
 `/vision_node/debug_image` and `/vision_node/wrist_debug_image`.
 
-With Gazebo running, open a second Bash terminal in the project root to start
-sorting blocks:
-
-```bash
-source /opt/ros/jazzy/setup.bash
-source install/setup.bash
-source .venv/bin/activate
-ros2 run so101_description pick_block.py
-```
-
-Add `--ros-args -p color:=red` to sort only red blocks. Pickup uses the
-overhead detections for the block and matching bin, then refines the grasp
-with the wrist camera.
+The sorter uses overhead detections to locate each block and its matching bin,
+then refines the grasp with the wrist camera. To run the simulation by itself
+for manual controller tests, use `ros2 launch so101_description sim.launch.py`
+from a sourced workspace.

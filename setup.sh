@@ -33,11 +33,21 @@ if ! command -v colcon >/dev/null; then
 fi
 
 # Check that the ROS and Ubuntu packages the project needs are already there.
+# This reads the ament index directly; `ros2 pkg prefix` is slow to start.
+has_ros_package() {
+    local prefix
+    local -a prefixes
+    IFS=: read -ra prefixes <<< "$AMENT_PREFIX_PATH"
+    for prefix in "${prefixes[@]}"; do
+        [[ -e "$prefix/share/ament_index/resource_index/packages/$1" ]] && return 0
+    done
+    return 1
+}
 missing=()
 for pkg in ros_gz_sim ros_gz_bridge gz_ros2_control controller_manager \
         joint_state_broadcaster joint_trajectory_controller ros2controlcli \
         robot_state_publisher cv_bridge; do
-    ros2 pkg prefix "$pkg" >/dev/null 2>&1 || missing+=("ros-jazzy-${pkg//_/-}")
+    has_ros_package "$pkg" || missing+=("ros-jazzy-${pkg//_/-}")
 done
 /usr/bin/python3 -c 'import cv2' >/dev/null 2>&1 || missing+=(python3-opencv)
 if ((${#missing[@]})); then
@@ -61,11 +71,22 @@ if [[ ! -x .venv/bin/python ]]; then
         exit 1
     fi
 fi
-env -u PYTHONPATH .venv/bin/python -m pip install 'placo==0.12.0' \
+# Install only when the requirements changed since the last successful install,
+# which is recorded in .venv/so101-requirements.txt.
+ik_requirements=(
+    'placo==0.12.0'
     'robokin[placo] @ https://github.com/legalaspro/robokin/archive/8ae1ee6eb40095027c373b27e60f1d22f9667a99.tar.gz'
-if ! env -u PYTHONPATH .venv/bin/python -c 'import placo, robokin.placo' >/dev/null; then
-    echo "The .venv cannot import placo/robokin (see the error above)." >&2
-    exit 1
+)
+stamp=.venv/so101-requirements.txt
+if [[ "$(cat "$stamp" 2>/dev/null)" != "$(printf '%s\n' "${ik_requirements[@]}")" ]]; then
+    echo "Installing placo and robokin into .venv (first run only)..."
+    env -u PYTHONPATH .venv/bin/python -m pip install --disable-pip-version-check \
+        "${ik_requirements[@]}"
+    if ! env -u PYTHONPATH .venv/bin/python -c 'import placo, robokin.placo' >/dev/null; then
+        echo "The .venv cannot import placo/robokin (see the error above)." >&2
+        exit 1
+    fi
+    printf '%s\n' "${ik_requirements[@]}" > "$stamp"
 fi
 export SO101_IK_PYTHON="$PWD/.venv/bin/python"
 

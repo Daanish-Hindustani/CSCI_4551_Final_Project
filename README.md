@@ -17,6 +17,10 @@ the overhead camera reports detections, it starts `pick_block.py` to sort the
 blocks. Press Ctrl+C to stop the sorter and the simulation. If a required
 package is missing, the script names it so the lab administrator can install it.
 
+The first run downloads about 130 MB of Python packages into `.venv`. Later
+runs skip that step unless the requirements in `setup.sh` change; delete
+`.venv` to force a fresh install.
+
 Options:
 
 - `./setup.sh --color red` sorts only red blocks.

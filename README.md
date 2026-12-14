@@ -2,17 +2,28 @@
 
 ## Run on the lab computer
 
-On the Ubuntu lab computer, make sure ROS 2 Jazzy, colcon, and an initialized
-and up-to-date rosdep are available. From the project root, run:
+On an Ubuntu 24.04 computer with ROS 2 Jazzy and colcon installed (no Docker
+needed), run this from the project root:
 
 ```bash
 ./setup.sh
 ```
 
-The script installs missing project dependencies, prepares the block sorter's
-Python environment, builds the workspace, and starts Gazebo with the camera and
-perception nodes. Dependency installation may prompt for your sudo password.
-Press Ctrl+C to stop the simulation.
+The script installs missing project dependencies (with `rosdep`, if it is
+installed), prepares the block sorter's Python environment in `.venv`, builds
+the workspace, and starts Gazebo with the camera and perception nodes. Once the
+arm controllers are active and the overhead camera reports detections, it
+starts `pick_block.py` to sort the blocks. Dependency installation may prompt
+for your sudo password. Press Ctrl+C to stop the sorter and the simulation.
+
+Options:
+
+- `./setup.sh --color red` sorts only red blocks.
+- `./setup.sh --sim-only` starts the simulation without the sorter.
+- Any other argument goes to the launch file, e.g. `./setup.sh gui:=false`.
+
+Without `rosdep`, the script lists any missing ROS packages with the `apt`
+command that installs them.
 
 To open the RViz joint slider viewer, run
 `ros2 launch so101_description display.launch.py` from a sourced workspace.
@@ -54,8 +65,8 @@ base-frame surface XYZ, and nominal width. Vision finds X/Y in the image and use
 the bench model for object height and width. You can view the annotated feeds on
 `/vision_node/debug_image` and `/vision_node/wrist_debug_image`.
 
-With Gazebo running, open a second Bash terminal in the project root to start
-sorting blocks:
+To run the sorter by hand against a simulation started with
+`./setup.sh --sim-only`, open a second Bash terminal in the project root:
 
 ```bash
 source /opt/ros/jazzy/setup.bash

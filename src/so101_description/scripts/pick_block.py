@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3
 """
 Sort blocks into bins of the same color.
 Configures the ROS node, subscribe to joint and camera data, and connect
@@ -257,14 +257,18 @@ def pick_and_place(state, color, block, width, bin_xyz):
 def main():
     rclpy.init()
     node = Node('pick_block')
+    state = None
     try:
-        run(configure(node))
+        state = configure(node)
+        run(state)
     except KeyboardInterrupt:
         pass
     except (RuntimeError, ValueError) as exc:
         node.get_logger().error(str(exc))
         return 1
     finally:
+        if state is not None and state.solver is not None:
+            state.solver.close()
         node.destroy_node()
         rclpy.try_shutdown()
     return 0

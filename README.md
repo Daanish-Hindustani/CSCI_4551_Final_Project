@@ -2,19 +2,20 @@
 
 ## Run on the lab computer
 
-On an Ubuntu 24.04 computer with ROS 2 Jazzy and colcon installed (no Docker
+On an Ubuntu 24.04 computer with ROS 2 Jazzy, colcon, Gazebo and the ROS
+packages in `src/*/package.xml` already installed (no Docker, sudo or rosdep
 needed), run this from the project root:
 
 ```bash
 ./setup.sh
 ```
 
-The script installs missing project dependencies (with `rosdep`, if it is
-installed), prepares the block sorter's Python environment in `.venv`, builds
-the workspace, and starts Gazebo with the camera and perception nodes. Once the
-arm controllers are active and the overhead camera reports detections, it
-starts `pick_block.py` to sort the blocks. Dependency installation may prompt
-for your sudo password. Press Ctrl+C to stop the sorter and the simulation.
+The script checks that the required ROS packages are present, installs placo
+and robokin into the project's `.venv`, builds the workspace, and starts Gazebo
+with the camera and perception nodes. Once the arm controllers are active and
+the overhead camera reports detections, it starts `pick_block.py` to sort the
+blocks. Press Ctrl+C to stop the sorter and the simulation. If a required
+package is missing, the script names it so the lab administrator can install it.
 
 Options:
 
@@ -22,8 +23,11 @@ Options:
 - `./setup.sh --sim-only` starts the simulation without the sorter.
 - Any other argument goes to the launch file, e.g. `./setup.sh gui:=false`.
 
-Without `rosdep`, the script lists any missing ROS packages with the `apt`
-command that installs them.
+placo needs NumPy 2, but ROS 2 Jazzy's Python message bindings and Ubuntu's
+OpenCV are built for NumPy 1, so they cannot run in the same Python. The sorter
+therefore runs on the system Python, and starts placo from `.venv` as a helper
+process (`src/so101_description/scripts/placo_ik.py`). Do not activate `.venv`
+before running ROS nodes.
 
 To open the RViz joint slider viewer, run
 `ros2 launch so101_description display.launch.py` from a sourced workspace.
@@ -71,7 +75,6 @@ To run the sorter by hand against a simulation started with
 ```bash
 source /opt/ros/jazzy/setup.bash
 source install/setup.bash
-source .venv/bin/activate
 ros2 run so101_description pick_block.py
 ```
 

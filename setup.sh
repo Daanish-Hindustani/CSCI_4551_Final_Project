@@ -2,6 +2,9 @@
 # Build the workspace, start the Gazebo simulation, and run the block sorter.
 #
 # Usage: ./setup.sh [--color COLOR] [--sim-only] [launch args, e.g. gui:=false]
+#
+# Installs nothing system-wide (no apt, sudo or rosdep): the only things it
+# installs go into the project's .venv.
 set -e
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
@@ -25,42 +28,46 @@ fi
 source /opt/ros/jazzy/setup.bash
 
 if ! command -v colcon >/dev/null; then
-    echo "Install colcon (python3-colcon-common-extensions) before running setup." >&2
+    echo "colcon is required but was not found." >&2
     exit 1
 fi
 
-# Install the ROS packages listed in src/*/package.xml. rosdep is optional:
-# without it, the check below names any package that is still missing.
-if command -v rosdep >/dev/null; then
-    rosdep install --from-paths src --ignore-src -y
-else
-    echo "rosdep not found; skipping automatic ROS dependency install." >&2
-fi
-
+# Check that the ROS and Ubuntu packages the project needs are already there.
 missing=()
 for pkg in ros_gz_sim ros_gz_bridge gz_ros2_control controller_manager \
         joint_state_broadcaster joint_trajectory_controller ros2controlcli \
         robot_state_publisher cv_bridge; do
     ros2 pkg prefix "$pkg" >/dev/null 2>&1 || missing+=("ros-jazzy-${pkg//_/-}")
 done
+/usr/bin/python3 -c 'import cv2' >/dev/null 2>&1 || missing+=(python3-opencv)
 if ((${#missing[@]})); then
-    echo "Missing ROS packages. Install them with:" >&2
-    echo "  sudo apt install ${missing[*]}" >&2
+    echo "These packages are missing; ask the lab administrator to install them:" >&2
+    echo "  ${missing[*]}" >&2
     exit 1
 fi
 
-if [[ ! -x .venv/bin/python ]]; then
-    if ! /usr/bin/python3 -m ensurepip --version >/dev/null 2>&1; then
-        sudo apt-get install -y python3-venv
-    fi
-    /usr/bin/python3 -m venv --system-site-packages .venv
+# placo needs NumPy 2, while ROS 2 Jazzy's Python bindings and Ubuntu's OpenCV
+# need NumPy 1. So the sorter runs on the system Python, and placo lives in an
+# isolated .venv that the sorter starts as a helper process (placo_ik.py).
+# Recreate a .venv that an older setup made with --system-site-packages.
+if [[ -f .venv/pyvenv.cfg ]] && grep -qiE '^include-system-site-packages *= *true' .venv/pyvenv.cfg; then
+    echo "Recreating .venv without system site packages..."
+    rm -rf .venv
 fi
-.venv/bin/python -m pip install 'placo==0.12.0' \
+if [[ ! -x .venv/bin/python ]]; then
+    if ! /usr/bin/python3 -m venv .venv; then
+        rm -rf .venv
+        echo "Could not create .venv: Python's venv module (python3-venv) is missing." >&2
+        exit 1
+    fi
+fi
+env -u PYTHONPATH .venv/bin/python -m pip install 'placo==0.12.0' \
     'robokin[placo] @ https://github.com/legalaspro/robokin/archive/8ae1ee6eb40095027c373b27e60f1d22f9667a99.tar.gz'
-if ! .venv/bin/python -c 'import cv2, placo, robokin.placo' >/dev/null; then
-    echo "The sorter's Python environment cannot import cv2/placo (see the error above)." >&2
+if ! env -u PYTHONPATH .venv/bin/python -c 'import placo, robokin.placo' >/dev/null; then
+    echo "The .venv cannot import placo/robokin (see the error above)." >&2
     exit 1
 fi
+export SO101_IK_PYTHON="$PWD/.venv/bin/python"
 
 colcon build --symlink-install
 source install/setup.bash
@@ -117,10 +124,10 @@ done
 sorter_args=()
 [[ -n "$color" ]] && sorter_args=(--ros-args -p "color:=$color")
 
+# pick_block.py runs on the system Python and starts placo from .venv itself.
 echo "Starting the block sorter."
 status=0
-.venv/bin/python install/so101_description/lib/so101_description/pick_block.py \
-    "${sorter_args[@]}" || status=$?
+ros2 run so101_description pick_block.py "${sorter_args[@]}" || status=$?
 if ((status != 0)); then
     echo "The block sorter exited with status $status." >&2
     exit "$status"

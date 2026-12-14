@@ -13,10 +13,11 @@ import numpy as np
 import rclpy
 from ament_index_python.packages import get_package_share_directory
 from control_msgs.action import FollowJointTrajectory
-from robokin.placo import PlacoConfig, PlacoKinematics
 from so101_perception.detection import transform
 from so101_perception.wrist_camera import project_targets
 from trajectory_msgs.msg import JointTrajectoryPoint
+
+from placo_ik import PlacoClient
 
 ARM = ['shoulder_pan', 'shoulder_lift', 'elbow_flex', 'wrist_flex', 'wrist_roll']
 # We reset to a standard position to allow overhead cam to view blocks + bins
@@ -274,5 +275,5 @@ def setup(state):
     state.tmp = tempfile.TemporaryDirectory()
     path = Path(state.tmp.name) / 'robot.urdf'
     robot.write(path)
-    state.solver = PlacoKinematics(
-        path, 'gripper_frame_link', PlacoConfig(rot_weight=0.02))
+    # placo runs in the project's .venv; see placo_ik.py for why.
+    state.solver = PlacoClient(path, 'gripper_frame_link', rot_weight=0.02)

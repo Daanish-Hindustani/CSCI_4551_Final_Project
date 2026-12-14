@@ -25,10 +25,11 @@ source install/setup.bash
 if [[ ! -x .venv/bin/python ]]; then
     /usr/bin/python3 -m venv --system-site-packages .venv
 fi
-if ! .venv/bin/python -c 'from robokin.placo import PlacoConfig, PlacoKinematics' >/dev/null 2>&1; then
-    .venv/bin/python -m pip install 'numpy<2' 'placo==0.12.0' \
+if ! .venv/bin/python -c 'import cv2; from robokin.placo import PlacoConfig, PlacoKinematics' >/dev/null 2>&1; then
+    .venv/bin/python -m pip install --only-binary=numpy,scipy,placo,opencv-python-headless \
+        'numpy>=2' opencv-python-headless 'placo==0.12.0' \
         'robokin[placo] @ https://github.com/legalaspro/robokin/archive/8ae1ee6eb40095027c373b27e60f1d22f9667a99.tar.gz'
-    .venv/bin/python -c 'from robokin.placo import PlacoConfig, PlacoKinematics'
+    .venv/bin/python -c 'import cv2; from robokin.placo import PlacoConfig, PlacoKinematics'
 fi
 
 # Give Gazebo and the sorter separate job groups so cleanup can signal both.

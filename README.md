@@ -36,7 +36,8 @@ Set up the Python environment for block sorting once:
 
 ```bash
 python3 -m venv --system-site-packages .venv
-.venv/bin/python -m pip install 'numpy<2' 'placo==0.12.0' \
+.venv/bin/python -m pip install --only-binary=numpy,scipy,placo,opencv-python-headless \
+  'numpy>=2' opencv-python-headless 'placo==0.12.0' \
   'robokin[placo] @ https://github.com/legalaspro/robokin/archive/8ae1ee6eb40095027c373b27e60f1d22f9667a99.tar.gz'
 ```
 

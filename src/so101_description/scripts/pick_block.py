@@ -262,7 +262,6 @@ def main():
     except KeyboardInterrupt:
         pass
     except (RuntimeError, ValueError) as exc:
-        node.get_logger().error(str(exc))
         return 1
     finally:
         node.destroy_node()

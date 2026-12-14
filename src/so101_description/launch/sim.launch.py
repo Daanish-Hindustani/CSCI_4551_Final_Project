@@ -5,11 +5,10 @@ sim.launch.py has two main functions.
 """
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from ament_index_python.packages import get_package_prefix, get_package_share_directory
+from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription, RegisterEventHandler, Shutdown
+from launch.actions import DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription, Shutdown
 from launch.conditions import IfCondition
-from launch.event_handlers import OnProcessExit
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
@@ -61,30 +60,9 @@ def generate_launch_description():
     # Vision package
     perception_launch = Path(get_package_share_directory("so101_perception")) / "launch" / "perception.launch.py"
 
-    controllers = Node(
-        package="controller_manager",
-        executable="spawner",
-        arguments=[
-            "joint_state_broadcaster", "arm_controller", "gripper_controller",
-            "--controller-manager-timeout", "60", "--switch-timeout", "60",
-        ],
-        output="screen",
-    )
-
-    def start_sorter(event, context):
-        python = LaunchConfiguration("sorter_python").perform(context)
-        if context.is_shutdown or not python:
-            return []
-        if event.returncode != 0:
-            return [Shutdown(reason="Controller startup failed")]
-
-        sorter = Path(get_package_prefix("so101_description")) / "lib/so101_description/pick_block.py"
-        return [ExecuteProcess(cmd=[python, str(sorter)], name="pick_block", output="screen")]
-
     return LaunchDescription([
         # This uses the gui to launch Gazebo in a window for us to use
         DeclareLaunchArgument("gui", default_value="true"),
-        DeclareLaunchArgument("sorter_python", default_value=""),
         ExecuteProcess(
             cmd=["gz", "sim", "-s", "-r", str(package_share / "worlds/bench.sdf")],
             output="screen",
@@ -125,6 +103,14 @@ def generate_launch_description():
             arguments=["-world", "bench", "-name", "so101", "-topic", "robot_description"],
             output="screen",
         ),
-        RegisterEventHandler(OnProcessExit(target_action=controllers, on_exit=start_sorter)),
-        controllers,
+        # Node4: Creates the controllers defines in the controllers.yaml
+        Node(
+            package="controller_manager",
+            executable="spawner",
+            arguments=[
+                "joint_state_broadcaster", "arm_controller", "gripper_controller",
+                "--controller-manager-timeout", "60", "--switch-timeout", "60",
+            ],
+            output="screen",
+        ),
     ])

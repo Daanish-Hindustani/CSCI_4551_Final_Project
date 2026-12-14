@@ -1,6 +1,0 @@
-*
-!Dockerfile
-!docker/
-!docker/start-desktop.sh
-!src/
-!src/**

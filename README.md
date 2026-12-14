@@ -1,36 +1,71 @@
-# CSCI_4551_Final_Project
+# CSCI 4551 Final Project
 
-Csci 4551 final project
+## Run on a lab computer
+
+From the project root on an Ubuntu 24.04 lab computer with ROS 2 Jazzy and
+colcon installed, run:
+
+```bash
+./run.sh
+```
+
+The script installs missing dependencies, builds the workspace, opens Gazebo,
+and sorts the blocks. Installing missing system packages may require lab
+administrator access. If rosdep cannot install dependencies, the script warns
+and attempts the build with the packages already installed. Gazebo stays open
+after sorting. Press Ctrl+C to stop it.
+
+To sort only red blocks:
+
+```bash
+./run.sh --ros-args -p color:=red
+```
+
+## Run individual steps
+
+Run these commands from the project root in Bash.
 
 ```bash
 source /opt/ros/jazzy/setup.bash
-rosdep install --from-paths src --ignore-src -y   # installs cv_bridge, OpenCV, etc. from package.xml
+rosdep update
+rosdep install --from-paths src --ignore-src -y
 colcon build --symlink-install
+```
+
+Set up the Python environment for block sorting once:
+
+```bash
+python3 -m venv --system-site-packages .venv
+.venv/bin/python -m pip install --only-binary=numpy,scipy,placo,opencv-python-headless \
+  'numpy>=2' opencv-python-headless 'placo==0.12.0' \
+  'robokin[placo] @ https://github.com/legalaspro/robokin/archive/8ae1ee6eb40095027c373b27e60f1d22f9667a99.tar.gz'
+```
+
+## Run the SO-101 simulation
+
+In the first terminal, from the project root:
+
+```bash
+source /opt/ros/jazzy/setup.bash
 source install/setup.bash
-ros2 launch so101_description display.launch.py
+ros2 launch so101_description sim.launch.py
 ```
 
-## Run the SO-101 in Gazebo on your Mac(WILL BE REMOVED PRIOR TO SUBMISSION) - MAC ONLY
+Gazebo opens on the lab desktop. The SO-101 is fixed to the floor, and its ROS
+controllers accept position trajectories in radians. Press Ctrl+C to stop the
+simulation. To use the RViz joint slider viewer, launch
+`ros2 launch so101_description display.launch.py`.
 
-Open Docker Desktop and run these commands from the project root:
+In a second terminal, source the workspace from the project root:
 
 ```bash
-docker build -t so101-jazzy .
-docker run --rm --init -d --name so101-jazzy -p 127.0.0.1:6080:6080 so101-jazzy
+source /opt/ros/jazzy/setup.bash
+source install/setup.bash
 ```
 
-If an older `so101-jazzy` container is already running, stop it with
-`docker stop so101-jazzy` before starting the new one.
-
-Open [Gazebo in your browser](http://localhost:6080/vnc.html?autoconnect=true).
-The SO-101 is fixed to the floor. Gazebo simulates the joints, and the ROS
-controllers accept position trajectories in radians.
-
-In a second Mac terminal:
+To check the controllers and move the arm and gripper manually:
 
 ```bash
-docker exec -it so101-jazzy bash
-source /workspace/install/setup.bash
 ros2 control list_controllers
 ros2 action send_goal /arm_controller/follow_joint_trajectory control_msgs/action/FollowJointTrajectory \
   '{trajectory: {joint_names: [shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll], points: [{positions: [0.4, -0.3, 0.4, 0.0, 0.0], time_from_start: {sec: 3}}]}}'
@@ -38,14 +73,10 @@ ros2 action send_goal /gripper_controller/follow_joint_trajectory control_msgs/a
   '{trajectory: {joint_names: [gripper], points: [{positions: [0.7], time_from_start: {sec: 2}}]}}'
 ```
 
-Stop the container with `docker stop so101-jazzy`. To use the RViz slider
-viewer, run the same container command with
-`bash /usr/local/bin/start-desktop display.launch.py` after the image name.
-
 The simulated overhead RGB camera publishes images at
 `/overhead_camera/image_raw` and calibration information at
 `/overhead_camera/camera_info`. It uses 640 × 480 resolution at 15 Hz.
-To check that frames are arriving inside the container, run:
+To check that frames are arriving, run:
 
 ```bash
 ros2 topic hz /overhead_camera/image_raw
@@ -66,11 +97,10 @@ base-frame surface XYZ, and nominal width. Vision finds X/Y in the image and use
 the bench model for object height and width. You can view the annotated feeds on
 `/vision_node/debug_image` and `/vision_node/wrist_debug_image`.
 
-With the simulation running, sort the blocks by color from a sourced ROS shell
-inside the container:
+With the simulation running, sort blocks by color from the second terminal:
 
 ```bash
-export PATH="/opt/so101-ik/bin:$PATH"
+source .venv/bin/activate
 ros2 run so101_description pick_block.py
 ```
 

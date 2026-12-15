@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 import rclpy
+from rclpy.duration import Duration
 from ament_index_python.packages import get_package_share_directory
 from control_msgs.action import FollowJointTrajectory
 from robokin.placo import PlacoConfig, PlacoKinematics
@@ -29,22 +30,36 @@ def park(state):
     wait_until_at(state, PARK)
 
 
+def spin_until(state, done, seconds):
+    """
+    Spin until done() returns True; return False if `seconds` of ROS time pass first.
+    The node runs on sim time (/clock), so a slow simulation is not cut off by a
+    wall-clock deadline.
+    """
+    clock = state.node.get_clock()
+    deadline = clock.now() + Duration(seconds=seconds)
+    while not done():
+        if not rclpy.ok() or clock.now() >= deadline:
+            return False
+        rclpy.spin_once(state.node, timeout_sec=0.1)
+    return True
+
+
 def wait_until_at(state, goal_joints):
-    """Wait up to three seconds for every arm joint to reach its target.
+    """Wait up to three seconds (sim time) for every arm joint to reach its target.
 
     Use measured joint angles and require each error to be at most 0.05 rad.
     """
     goal_joints = np.array(goal_joints)
-    # Set a deadline so no infinte loop
-    deadline = time.monotonic() + 3.0
-    while True:
+
+    def error():
         current_joints = np.array([state.joints[joint] for joint in ARM])
-        error = np.max(np.abs(current_joints - goal_joints))
-        if error <= 0.05:
-            return
-        if not rclpy.ok() or time.monotonic() >= deadline:
-            raise RuntimeError('Error')
-        rclpy.spin_once(state.node, timeout_sec=0.1)
+        return np.max(np.abs(current_joints - goal_joints))
+
+    if not spin_until(state, lambda: error() <= 0.05, 3.0):
+        raise RuntimeError(
+            f'Arm did not settle within 3 s sim time: max joint error {error():.3f} rad '
+            f'(limit 0.05), target {np.round(goal_joints, 3).tolist()}')
 
 
 def on_joints(state, msg):
@@ -84,12 +99,11 @@ def wait_for_overhead(state):
     """
     waits for three new overhead detections to arrive.
     """
-    target_count = state.overhead_count + 3
-    deadline = time.monotonic() + 5.0
-    while state.overhead_count < target_count:
-        if not rclpy.ok() or time.monotonic() >= deadline:
-            raise RuntimeError('Error')
-        rclpy.spin_once(state.node, timeout_sec=0.1)
+    start = state.overhead_count
+    if not spin_until(state, lambda: state.overhead_count >= start + 3, 5.0):
+        raise RuntimeError(
+            f'Overhead camera: got {state.overhead_count - start} of 3 new '
+            '/vision_node/overhead_objects messages within 5 s sim time')
 
 
 def run_action(state, client, names, positions, seconds):
@@ -108,12 +122,15 @@ def run_action(state, client, names, positions, seconds):
     rclpy.spin_until_future_complete(state.node, future)
     handle = future.result()
     if handle is None or not handle.accepted:
-        raise RuntimeError('Controller rejected trajectory')
+        raise RuntimeError(f'Controller rejected trajectory for {names}')
     # sait for execution and waits for completion
     result = handle.get_result_async()
     rclpy.spin_until_future_complete(state.node, result)
-    if result.result().result.error_code != 0:
-        raise RuntimeError(f'Trajectory failed')
+    outcome = result.result().result
+    if outcome.error_code != 0:
+        raise RuntimeError(
+            f'Trajectory for {names} failed: error_code {outcome.error_code} '
+            f'{outcome.error_string!r}')
 
 
 def plan_motion(state, target, stage="arm move"):
@@ -170,11 +187,8 @@ def observation_pose(state, target, block):
     finds where to put the arm so the wrist camera can see the block
     """
     # waiting for wrist camera calibration.
-    deadline = time.monotonic() + 5.0
-    while state.camera_info is None:
-        if not rclpy.ok() or time.monotonic() >= deadline:
-            raise RuntimeError('Error with IK')
-        rclpy.spin_once(state.node, timeout_sec=0.1)
+    if not spin_until(state, lambda: state.camera_info is not None, 5.0):
+        raise RuntimeError('No /wrist_camera/camera_info received within 5 s sim time')
 
     info = state.camera_info
     k = np.array(info.k).reshape(3, 3)
@@ -211,7 +225,7 @@ def observation_pose(state, target, block):
                     best_joints = q.copy()
     if best_joints is None:
         raise RuntimeError(
-            'No reachable pose')
+            'Wrist observation pose: no IK solution keeps the block 40 px inside the image')
     return [best_joints[state.solver.joint_names.index(joint)] for joint in ARM]
 
 
@@ -223,28 +237,33 @@ def locate_block(state, color, block, width, approach):
     joints = observation_pose(state, approach, block)
     k = np.array(state.camera_info.k).reshape(3, 3)
     if k[0, 0] <= 0 or k[1, 1] <= 0:
-        raise RuntimeError('Error')
+        raise RuntimeError('Wrist camera_info has an invalid intrinsic matrix K')
 
     # move to the wrist viewing pose.
     run_action(state, state.arm, ARM, joints, 4)
     wait_until_at(state, joints)
     # wait for wrist detections.
-    target_count = state.wrist_count + 3
-    deadline = time.monotonic() + 5.0
-    while state.wrist_count < target_count:
-        if not rclpy.ok() or time.monotonic() >= deadline:
-            raise RuntimeError('no detections from the wrist camera')
-        rclpy.spin_once(state.node, timeout_sec=0.1)
+    start = state.wrist_count
+    if not spin_until(state, lambda: state.wrist_count >= start + 3, 5.0):
+        raise RuntimeError(
+            f'Wrist camera: got {state.wrist_count - start} of 3 new '
+            '/vision_node/wrist_blobs messages within 5 s sim time')
     # calc the wrist camera pose from the measured arm angle
     q = state.solver.make_configuration({j: state.joints[j] for j in ARM})
     camera = state.solver.fk(q) @ state.tool_to_camera
-    points = project_targets(state.wrist_blobs.get(color, []), k, camera,
-                             block[2], block[:2], block_size=width)
+    blobs = state.wrist_blobs.get(color, [])
+    points = project_targets(blobs, k, camera, block[2], block[:2], block_size=width)
     if points is not None and len(points):
         xy = min(points, key=lambda point: math.dist(point, block[:2]))
-        if math.dist(xy, block[:2]) <= 0.05:
+        distance = math.dist(xy, block[:2])
+        if distance <= 0.05:
             return xy
-    raise RuntimeError(' could not locate the block')
+        raise RuntimeError(
+            f'Wrist camera: nearest {color} block is {distance:.3f} m from the '
+            'overhead estimate (limit 0.05 m)')
+    raise RuntimeError(
+        f'Wrist camera: none of {len(blobs)} {color} blob(s) matched the expected '
+        'block position and size')
 
 
 def setup(state):
@@ -261,6 +280,12 @@ def setup(state):
     while state.joints is None or any(joint not in state.joints for joint in ARM):
         if not rclpy.ok() or time.monotonic() >= deadline:
             raise RuntimeError('Joint states unavailable')
+        rclpy.spin_once(state.node, timeout_sec=0.1)
+    # The node runs on sim time, which reads 0 until the first /clock message arrives
+    deadline = time.monotonic() + 30.0
+    while state.node.get_clock().now().nanoseconds == 0:
+        if not rclpy.ok() or time.monotonic() >= deadline:
+            raise RuntimeError('No /clock messages received; is ros_gz_bridge running?')
         rclpy.spin_once(state.node, timeout_sec=0.1)
 
     share = Path(get_package_share_directory('so101_description'))

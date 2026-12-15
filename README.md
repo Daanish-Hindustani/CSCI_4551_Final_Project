@@ -52,8 +52,10 @@ ros2 launch so101_description sim.launch.py
 ```
 
 Gazebo opens on the lab desktop. The SO-101 is fixed to the floor, and its ROS
-controllers accept position trajectories in radians. Press Ctrl+C to stop the
-simulation. To use the RViz joint slider viewer, launch
+controllers accept position trajectories in radians. Each launch places the
+bins and blocks in random slots chosen from 10 predefined bin and 10 block
+positions. Add `layout_seed:=<seed>` to repeat a layout, or `randomize_layout:=false` to use the fixed layout in `bench.sdf`.
+Press Ctrl+C to stop the simulation. To use the RViz joint slider viewer, launch
 `ros2 launch so101_description display.launch.py`.
 
 In a second terminal, source the workspace from the project root:

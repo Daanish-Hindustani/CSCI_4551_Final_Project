@@ -1,47 +1,66 @@
 # CSCI 4551 Final Project
 
-## Run on a lab computer
+## Requirements
 
-From the project root on an Ubuntu 24.04 lab computer with ROS 2 Jazzy and
-colcon installed, run:
+- Ubuntu 24.04 with ROS 2 Jazzy installed at `/opt/ros/jazzy`
+- Internet access and permission to install system packages with `sudo`
+- A desktop session for the Gazebo and RViz windows
+
+## Setup
+
+Install the system dependencies:
 
 ```bash
-./run.sh
+sudo apt update
+sudo apt install python3-colcon-common-extensions python3-venv python3-opencv python3-numpy \
+  ros-jazzy-ament-cmake ros-jazzy-ros-gz ros-jazzy-ros2-control ros-jazzy-ros2-controllers \
+  ros-jazzy-gz-ros2-control ros-jazzy-cv-bridge ros-jazzy-robot-state-publisher \
+  ros-jazzy-joint-state-publisher-gui ros-jazzy-rviz2
 ```
 
-The script installs missing dependencies, builds the workspace, opens Gazebo,
-and sorts the blocks. Installing missing system packages may require lab
-administrator access. If rosdep cannot install dependencies, the script warns
-and attempts the build with the packages already installed. Gazebo stays open
-after sorting. Press Ctrl+C to stop it.
+From the repository root, create the sorter's Python environment:
+
+```bash
+/usr/bin/python3 -m venv --system-site-packages .venv
+.venv/bin/python -m pip install -r requirements.txt
+```
+
+The sorter uses this virtual environment for RoboKin and Placo. The vision
+node uses system Python with the ROS-provided `cv_bridge`.
+
+## Build
+
+From the repository root in Bash:
+
+```bash
+source /opt/ros/jazzy/setup.bash
+colcon build --symlink-install
+```
+
+## Run
+
+From the repository root in Bash:
+
+```bash
+source /opt/ros/jazzy/setup.bash
+source install/setup.bash
+ros2 launch so101_description sort.launch.py
+```
+
+This starts Gazebo, perception, and block sorting. Gazebo stays open after
+sorting finishes. Press Ctrl+C to stop the launch.
 
 To sort only red blocks:
 
 ```bash
-./run.sh --ros-args -p color:=red
+ros2 launch so101_description sort.launch.py color:=red
 ```
 
-## Run individual steps
+Use `gui:=false` to run without the Gazebo window. To launch from another
+directory, source the workspace and pass
+`sorter_python:=/absolute/path/to/.venv/bin/python`.
 
-Run these commands from the project root in Bash.
-
-```bash
-source /opt/ros/jazzy/setup.bash
-rosdep update
-rosdep install --from-paths src --ignore-src -y
-colcon build --symlink-install
-```
-
-Set up the Python environment for block sorting once:
-
-```bash
-python3 -m venv --system-site-packages .venv
-.venv/bin/python -m pip install --only-binary=numpy,scipy,placo,opencv-python-headless \
-  'numpy>=2' opencv-python-headless 'placo==0.12.0' \
-  'robokin[placo] @ https://github.com/legalaspro/robokin/archive/8ae1ee6eb40095027c373b27e60f1d22f9667a99.tar.gz'
-```
-
-## Run the SO-101 simulation
+## Run the simulation separately
 
 In the first terminal, from the project root:
 
@@ -102,8 +121,7 @@ the bench model for object height and width. You can view the annotated feeds on
 With the simulation running, sort blocks by color from the second terminal:
 
 ```bash
-source .venv/bin/activate
-ros2 run so101_description pick_block.py
+ros2 run --prefix .venv/bin/python so101_description pick_block.py
 ```
 
 Add `--ros-args -p color:=red` to sort only red blocks. Pickup uses the

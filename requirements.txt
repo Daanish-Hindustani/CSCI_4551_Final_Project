@@ -1,0 +1,4 @@
+numpy>=2
+opencv-python-headless
+placo==0.12.0
+robokin @ https://github.com/legalaspro/robokin/archive/8ae1ee6eb40095027c373b27e60f1d22f9667a99.tar.gz

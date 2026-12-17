@@ -1,5 +1,7 @@
 # CSCI 4551 Final Project
 
+The SO-101 arm sorts colored blocks in Gazebo Harmonic using overhead and wrist cameras.
+
 ## Requirements
 
 - Ubuntu 24.04 with ROS 2 Jazzy installed at `/opt/ros/jazzy`
@@ -8,25 +10,28 @@
 
 ## Setup
 
-Install the system dependencies:
+### System dependencies
 
 ```bash
 sudo apt update
-sudo apt install python3-colcon-common-extensions python3-venv python3-opencv python3-numpy \
-  ros-jazzy-ament-cmake ros-jazzy-ros-gz ros-jazzy-ros2-control ros-jazzy-ros2-controllers \
-  ros-jazzy-gz-ros2-control ros-jazzy-cv-bridge ros-jazzy-robot-state-publisher \
-  ros-jazzy-joint-state-publisher-gui ros-jazzy-rviz2
+sudo apt install ros-jazzy-ros-gz
+sudo apt install ros-jazzy-ros2-control ros-jazzy-ros2-controllers
+sudo apt install ros-jazzy-gz-ros2-control
+sudo apt install python3-opencv python3-numpy ros-jazzy-cv-bridge
+sudo apt install ros-jazzy-robot-state-publisher ros-jazzy-joint-state-publisher-gui ros-jazzy-rviz2
+sudo apt install python3-colcon-common-extensions ros-jazzy-ament-cmake python3-venv
 ```
 
-From the repository root, create the sorter's Python environment:
+### Python dependencies
+
+From the repository root, install the sorter dependencies in a virtual environment.
 
 ```bash
 /usr/bin/python3 -m venv --system-site-packages .venv
 .venv/bin/python -m pip install -r requirements.txt
 ```
 
-The sorter uses this virtual environment for RoboKin and Placo. The vision
-node uses system Python with the ROS-provided `cv_bridge`.
+The vision node uses system Python with ROS Jazzy’s `cv_bridge`.
 
 ## Build
 

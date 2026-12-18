@@ -10,8 +10,7 @@ from so101_perception.detection import COLOR_RANGES, color_candidates
 def measure_blobs(frame):
     """
     Return each color's pixel centers, contour areas, and rotated side lengths as a dict of lists of [pixel, area, short, long].
-
-    This effectively measures the size of each blob in the image, which can be used to filter out blobs that are too small or too large to be the target object.
+    This measures the size of each blob in the image, which can be used to filter out blobs that are too small or too large to be the target object.
     """
     blobs = {}
     for color in COLOR_RANGES:

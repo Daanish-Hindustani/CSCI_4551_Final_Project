@@ -24,17 +24,19 @@ from launch_ros.parameter_descriptions import ParameterValue
 
 COLORS = ("red", "green", "blue")
 
-# Candidate (x, y) centers in meters, in the world frame (the robot base is at the origin and
-# its shoulder pan axis is at x = 0.0388). Specially picked slots for bins and blocks that
-# are guaranteed to be reachable.
+# Randomized bin slots
 BIN_SLOTS = [
     (0.176, -0.197), (0.215, -0.163), (0.245, -0.122), (0.267, -0.075), (0.277, -0.026),
     (0.277, 0.026), (0.267, 0.075), (0.245, 0.122), (0.215, 0.163), (0.176, 0.197),
 ]
+
+# Randomized block slots
 BLOCK_SLOTS = [
     (0.126, -0.097), (0.158, -0.053), (0.169, 0.000), (0.158, 0.053), (0.126, 0.097),
     (0.173, -0.112), (0.203, -0.060), (0.214, 0.000), (0.203, 0.060), (0.173, 0.112),
 ]
+
+# Restricted areas
 KEEP_OUT = {"bin": 0.045, "block": 0.02}
 CLEARANCE = {("bin", "bin"): 0.01, ("bin", "block"): 0.025, ("block", "block"): 0.035}
 

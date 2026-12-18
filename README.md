@@ -50,7 +50,9 @@ ros2 launch so101_description sort.launch.py
 
 ## Overview
 
-This project was created as a final project for Professor Junaed Sattar's Fall 2026 CSCI 4551 course at the University of Minnesota. We explore creating a robotics arm capable of running in a [Gazebo](https://github.com/gazebosim) simulation using the [ROS2](https://github.com/ros2) framework. Specifically, our robot aims to solve challenges faced on assembly lines with sorting objects by some criteria, in our case sorting blocks by color and placing them into their corresponding colored bins.
+### Technical Components
+
+We built a robotic block sorter using the SO-101 arm, an open-source robotic arm developed by The Robot Studio. The overhead camera is able to view the workspace and use HSV color segmentation to detect red, green, and blue blocks, as well as their matching-colored bins. While the wrist camera can provide more information on depth and positioning of the blocks. The perception node publishes the 3D position of objects to be used for pick-and-place logic. Inverse kinematics then computes joint angles needed to reach the block, and forward kinematics to check where the arm ends up. The ultimate goal is for the robotic arm to pick up the blocks and individually place them into the bin of the same color.
 
 ## Inverse/Forward Kinematics
 
@@ -138,3 +140,17 @@ The task logic in `pick_block.py` checks the detections before acting on them:
 - After each place, the robot looks again and stops if the block is still at its pickup position.
 
 Other combinations, such as two bins of the same color, are not handled. The simulated bench always has exactly one block and one bin of each color in the same initial positions at the moment.
+
+## Wrist CV
+
+We use ROS 2's `cv_bridge` to convert wrist camera messages to OpenCV images. OpenCV thresholds the frames in HSV, cleans the masks with a 3×3 morphological opening, and measures each contour's centroid and rotated bounding box. The picker filters blobs by the target color, expected image position, and apparent size.
+
+NumPy projects the remaining centroids onto the estimated block top plane. In `project_targets`, `k` is the camera intrinsic matrix from `camera_info`, and `camera` is the pose in the robot base frame computed from forward kinematics and the fixed camera mount.
+```py
+rays = camera[:3, :3] @ np.linalg.solve(k, np.array(pixels).T)
+rays = rays[:, np.abs(rays[2]) >= 1e-6]
+distances = (plane_z - camera[2, 3]) / rays[2]
+visible = distances > 0
+return camera[:2, 3] + (rays[:2, visible] * distances[visible]).T
+```
+The picker uses the closest projected point within 5 cm of the overhead estimate to refine the grasp's X and Y coordinates. The overhead estimate supplies the height.

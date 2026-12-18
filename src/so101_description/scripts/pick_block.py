@@ -13,6 +13,7 @@ import rclpy
 from control_msgs.action import FollowJointTrajectory
 from rclpy.action import ActionClient
 from rclpy.node import Node
+from rclpy.parameter import Parameter
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import CameraInfo, JointState
 from std_msgs.msg import String
@@ -133,6 +134,7 @@ def run(state):
 
         # We finished the sorting
         if not targets:
+            state.node.get_logger().info('No blocks left to sort')
             return
 
         # Find a block to sort(not per loop we recalculate the blocks that need to be sorted)
@@ -145,6 +147,9 @@ def run(state):
 
         # No blocks left
         if selected_target is None:
+            state.node.get_logger().warn(
+                f'Stopping: no bin detected for remaining block colors '
+                f'{sorted({color for color, _, _ in targets})}')
             break
 
         # Pick the block and place it in bin
@@ -166,6 +171,8 @@ def run(state):
                 break
 
         if block_still_near_pickup:
+            state.node.get_logger().warn(
+                f'Stopping: {color} block is still at its pickup position after pick and place')
             break
 
 
@@ -188,8 +195,10 @@ def pick_and_place(state, color, block, width, bin_xyz):
     # Check reachability before closing the gripper on a block.
     seed = state.solver.make_configuration({j: state.joints[j] for j in ARM})
     q = state.solver.solve_goal(seed, release, n_iters=700)
-    if not np.isfinite(q).all() or not np.linalg.norm(state.solver.fk(q)[:3, 3] - release[:3, 3]) <= 0.01:
-        raise RuntimeError('Bin release pose is unreachable')
+    release_error = np.linalg.norm(state.solver.fk(q)[:3, 3] - release[:3, 3])
+    if not np.isfinite(q).all() or not release_error <= 0.01:
+        raise RuntimeError(
+            f'Bin release pose is unreachable: IK position error {release_error:.4f} m (limit 0.01 m)')
 
     # Opens gripper before pick up
     run_action(state, state.gripper, ['gripper'], [state.node.get_parameter('open').value], 2)
@@ -208,16 +217,17 @@ def pick_and_place(state, color, block, width, bin_xyz):
     approach[:2, 3] += state.node.get_parameter('jaw_center_offset').value * approach[:2, 0]
 
     # Tries multiple offsets incase IK cant solve
+    ik_errors = []
     for offset in (0.0, -0.01, 0.01, -0.02):
         approach[2, 3] = approach_z + offset
         try:
             # IK solver
             positions = plan_motion(state, approach, stage='grasp approach')
             break
-        except:
-            continue
+        except RuntimeError as exc:
+            ik_errors.append(f'offset {offset:+.2f}: {exc}')
     else:
-        raise RuntimeError('no reachable grasp')
+        raise RuntimeError('No reachable grasp; ' + '; '.join(ik_errors))
     
     # send the planned joint angles to the arm controller.
     run_action(state, state.arm, ARM, positions, 4)
@@ -239,8 +249,10 @@ def pick_and_place(state, color, block, width, bin_xyz):
     actual = state.solver.fk(q)
 
     # Verify Gripper is at the correct location
-    if np.linalg.norm(actual[:3, 3] - grasp[:3, 3]) > 0.01:
-        raise RuntimeError('Gripper did not reach the grasp position')
+    position_error = np.linalg.norm(actual[:3, 3] - grasp[:3, 3])
+    if position_error > 0.01:
+        raise RuntimeError(
+            f'Gripper did not reach the grasp position: error {position_error:.4f} m (limit 0.01 m)')
     if actual[:3, 0] @ grasp[:3, 0] < math.cos(math.radians(20)):
         raise RuntimeError('Gripper did not reach the grasp heading')
 
@@ -256,12 +268,14 @@ def pick_and_place(state, color, block, width, bin_xyz):
 # Excutes task
 def main():
     rclpy.init()
-    node = Node('pick_block')
+    # Run on Gazebo's /clock so every timeout is measured in sim time
+    node = Node('pick_block', parameter_overrides=[Parameter('use_sim_time', value=True)])
     try:
         run(configure(node))
     except KeyboardInterrupt:
         pass
     except (RuntimeError, ValueError) as exc:
+        node.get_logger().error(f'pick_block failed ({type(exc).__name__}): {exc}')
         return 1
     finally:
         node.destroy_node()
